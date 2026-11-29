@@ -15,8 +15,9 @@ mkdir -p ./data && chown -R 1000:1000 ./data
 docker compose up -d --build
 ```
 
-> - 修改端口：在 `deploy/.env` 中写入 `PORT=8088`（或直接修改 `docker-compose.yml` 中的 `ports` 左侧）。
-> - 如需挂在已有 Nginx / 宝塔 / 1Panel 反向代理后面：将 `ports` 改为 `"127.0.0.1:3000:3000"`，反代转发到 `http://127.0.0.1:3000` 并传递 `X-Forwarded-For` 与 `X-Forwarded-Proto`（`COOKIE_SECURE=auto` 会自动识别 HTTPS）。
+在 `deploy/.env` 中用 `HOST`、`PORT` 配置宿主机监听地址和端口，例如 `HOST=127.0.0.1`、`PORT=8088`。不设置时发布到 `0.0.0.0:3000`，容器内始终监听 `0.0.0.0:3000`。直连时后端按实际连接识别来源。仅在已有可信反代、需要解析其转发头时沿用可选的 `TRUST_PROXY=true`。
+
+源码构建默认使用 `node:24.22.3-slim`。在 `deploy/Dockerfile` 的 `TICKBELL_NODE_VERSION` 统一指定补丁版；使用镜像源或离线镜像覆盖 `NODE_IMAGE` 时，实际版本必须匹配，否则构建失败。更换补丁版后，执行 `docker compose build --pull` 并用 `docker compose up -d` 重建容器。
 
 ### 首次初始化
 

@@ -1,13 +1,12 @@
 {
   "name": "tickbell",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "type": "module",
   "description": "TickBell 2.0 — Multi-channel reminder system supporting Cloudflare Workers + D1 one-click deploy and self-hosted Docker + SQLite",
   "license": "MIT",
   "packageManager": "pnpm@12.21.0",
   "engines": {
-    "node": ">=22",
     "pnpm": ">=10"
   },
   "scripts": {

@@ -1,9 +1,13 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkClaimAfterEdit } from '../../../packages/core/test/claim-race';
 import { loadNodeConfig } from '../src/config';
 import { createNodeRuntime, type NodeRuntimeHandle } from '../src/create-node-app';
 import { compareSemver, createGitHubReleaseChecker } from '../src/update-checker';
@@ -32,6 +36,78 @@ function makeTempDir(): string {
 }
 
 describe('TickBell 2.0 Node/Docker runtime & migration parity', () => {
+  it('discards a stale due snapshot on SQLite without consuming the delivery receipt', async () => {
+    const sent: string[] = [];
+    const runtime = createNodeRuntime({
+      config: loadNodeConfig({ DB_PATH: ':memory:', NODE_ENV: 'test' }),
+      http: {
+        request: async () => { throw new Error('Unexpected request'); },
+        post: async ({ body }) => {
+          sent.push(JSON.parse(body).reminder.title);
+          return { ok: true, status: 200, text: '{}' };
+        },
+      },
+    });
+    handles.push(runtime);
+    await checkClaimAfterEdit(runtime.bundle, runtime.db, sent);
+  });
+
+  it('stops retrying when the receiver accepted the entire body but closed without a response', async () => {
+    let received = 0;
+    const receiver = createServer((req) => { req.on('end', () => { received++; req.socket.destroy(); }); req.resume(); });
+    receiver.listen(0, '127.0.0.1');
+    await once(receiver, 'listening');
+    const runtime = createNodeRuntime({ config: loadNodeConfig({ DB_PATH: ':memory:', NODE_ENV: 'test' }) });
+    handles.push(runtime);
+    const now = Date.UTC(2026, 8, 21, 12);
+    try {
+      const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/receive`;
+      const ch = await runtime.bundle.channels.create({ name: 'receiver', type: 'webhook', enabled: true, config: { url } });
+      await runtime.bundle.reminders.create({ title: 'disconnect', scheduledLocal: '2026-09-21T12:00', timezone: 'UTC', channelIds: [ch.id] });
+      await runtime.bundle.scheduler.runTick(now);
+      await runtime.bundle.scheduler.runTick(now + 60_000);
+      expect(received).toBe(1);
+      expect(await runtime.db.first({ sql: 'SELECT status, attempts, error FROM deliveries' })).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('发送状态未知') });
+    } finally { await new Promise<void>((r) => receiver.close(() => r())); }
+  });
+
+  it('cancels queued retries on individual and batch deletion, including a concurrent send failure', async () => {
+    const sent: string[] = [];
+    const now = Date.UTC(2026, 8, 21, 12);
+    const runtime: NodeRuntimeHandle = createNodeRuntime({
+      config: loadNodeConfig({ DB_PATH: ':memory:', NODE_ENV: 'test' }),
+      http: { request: async () => { throw new Error('unexpected'); }, post: async ({ body }) => {
+        const r = JSON.parse(body).reminder;
+        sent.push(r.title);
+        if (r.title === 'inflight') await runtime.bundle.reminders.softDelete(r.id);
+        return { ok: false, status: 429, text: '{}' };
+      } },
+    });
+    handles.push(runtime);
+    const b = runtime.bundle;
+    const ch = await b.channels.create({ name: 'test', type: 'webhook', enabled: true, config: { url: 'https://api.day.app/audit' } });
+    const make = (title: string) => b.reminders.create({ title, scheduledLocal: '2026-09-21T12:00', timezone: 'UTC', channelIds: [ch.id] });
+    const single = await make('single'), batch = await make('batch');
+    await make('inflight'); await make('keep');
+    await b.scheduler.runTick(now);
+    await b.reminders.softDelete(single.id);
+    await b.reminders.batch({ action: 'delete', ids: [batch.id] });
+    const cut = sent.length;
+    await b.scheduler.runTick(now + 60_000);
+    expect(sent.slice(cut)).toEqual(['keep']);
+    expect(await runtime.db.first({ sql: "SELECT count(*) n FROM deliveries WHERE status='skipped' AND next_retry_at IS NULL" })).toEqual({ n: 3 });
+  });
+
+  it('schedules the first JSON backup for today when the configured wall time has not passed', async () => {
+    const runtime = createNodeRuntime({ config: loadNodeConfig({ DB_PATH: ':memory:', BACKUP_DIR: makeTempDir(), NODE_ENV: 'test' }) });
+    handles.push(runtime);
+    const cfg = { enabled: true, time: '03:00', intervalEvery: 1, intervalUnit: 'day', maxFiles: 2 };
+    const configure = async (hour: number) => (await runtime.bundle.backup.updateAutoBackupConfig(cfg, Date.UTC(2026, 10, 29, hour))).state.nextRunAt;
+    expect(await configure(1)).toBe('2026-11-29T03:00:00.000Z');
+    expect(await configure(3)).toBe('2026-11-29T03:00:00.000Z');
+    expect(await configure(4)).toBe('2026-11-30T03:00:00.000Z');
+  });
+
   it('produces identical tables and indexes between migrations/d1 and migrations/sqlite', () => {
     const d1Db = new Database(':memory:');
     d1Db.pragma('foreign_keys = ON');

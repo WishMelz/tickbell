@@ -62,6 +62,8 @@ pnpm run deploy
 
 > 首次执行 `pnpm run deploy` 时 Wrangler 会自动创建并绑定 `tickbell-db`，Worker 首次请求时会自动初始化 D1 表结构。
 
+**从旧版自动建表的 D1 升级**：先部署新版 Worker，访问一次 `/api/health` 并确认返回成功，再执行 `pnpm run db:migrate:remote`（如需）。新版会核对已有表结构，保留数据并将已完成的迁移登记到 Wrangler 默认的 `d1_migrations` 表。若此前遇到 `duplicate column name: deleted_at`，也按此顺序处理；无需删列、清库或手工修改迁移记录。全新数据库仍支持先用 CLI 迁移再启动。升级时不要同时运行 CLI 迁移和首次初始化。
+
 **3. 兜底方案：若因特殊环境仍提示数据库未初始化**
 
 1. 在 Cloudflare 后台进入 **Workers 和 Pages → 你的项目 → 设置 → 绑定**，确认存在变量名为 `DB` 的 D1 数据库绑定。
@@ -115,7 +117,7 @@ docker compose up -d
 
 ## 备份与双端迁移
 
-- **双向无损互迁**：在「系统设置 → 备份与恢复」导出的明文 JSON 备份（包含提醒、渠道、全局时区，不含登录密码与发送日志），可在 **Cloudflare 版 ↔ Docker 自部署版** 之间直接导入恢复。
+- **业务配置互迁**：在「系统设置 → 备份与恢复」导出的明文 JSON 备份（包含提醒、渠道、全局时区，不含登录密码与发送日志），可在 **Cloudflare 版 ↔ Docker 自部署版** 之间导入恢复。公网且无需代理的渠道可直接使用；Node 备份中的内网 URL 会被 CF 的导入预检拒绝。公网渠道若原来依赖代理，CF 只会直连，请先确认能送达再启用提醒。
 - **防重复推送保护**：导入恢复后所有提醒默认处于「暂停」状态，确认旧实例已停用后再启用即可。
 - **自动灾备**：Docker 版支持本地定时 JSON 备份与每日 SQLite `VACUUM INTO` 热备；Cloudflare 版可直接使用 D1 Time Travel 按时间点恢复。
 
@@ -160,7 +162,7 @@ tickbell/
 
 ## 本地开发
 
-环境要求：**Node.js 22+**、**pnpm 10+**。
+环境要求：建议使用 `.nvmrc` 指定的 **Node.js 24.22.3** 或 24.x 更新补丁，包管理器以 `packageManager` 为准。也支持 Node 22.23.5+（22.x）或 26.13.1+（26.x）。本地直接启动时，不在推荐范围只打印一条 `WARN` 并继续启动；Docker 在构建时固定并校验 Node 补丁版。
 
 ```bash
 pnpm install
@@ -185,7 +187,13 @@ pnpm run dev:node
 pnpm run dev:web
 ```
 
-### 3. 质量校验与构建
+### 3. 从源码启动单进程服务
+
+在仓库根目录执行 `pnpm run build:all`，再执行 `pnpm --filter tickbell-node start`。同一 Node 进程提供页面、API 和定时任务，自动使用 `web/dist`；自定义静态目录仍可使用 `STATIC_DIR`。监听默认 `0.0.0.0:3000`，如需更改，只需设置 `HOST` 和 `PORT`。Docker Compose 使用同名变量选择**宿主机**地址和端口，可在 Compose 文件旁的 `.env` 中设置，例如 `HOST=127.0.0.1`、`PORT=8088`。
+
+Node 安全补丁与依赖审计范围见 [运行时安全基线](docs/运行时安全基线.md)。
+
+### 4. 质量校验与构建
 
 ```bash
 pnpm run typecheck

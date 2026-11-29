@@ -55,6 +55,18 @@ describe('@tickbell/core', () => {
     expect(minNext).toBe(jan31 + 15 * 60_000);
   });
 
+  it('resumes the original wall time after a DST gap (daily and monthly), including catch-up', () => {
+    const startsAt = Date.parse('2026-03-07T07:30:00Z'); // New York 02:30
+    const daily = { every: 1, unit: 'day' as const, timezone: 'America/New_York', startsAt };
+    const gap = calculateNextRun(startsAt, daily);
+    expect(new Date(gap).toISOString()).toBe('2026-03-08T07:30:00.000Z'); // local 03:30, for one day only
+    expect(calculateNextRun(gap, daily)).toBe(Date.parse('2026-03-09T06:30:00Z'));
+    expect(calculateNextFutureRun(gap, Date.parse('2026-03-10T06:29Z'), daily)).toBe(Date.parse('2026-03-10T06:30Z'));
+    const monthly = { ...daily, unit: 'month' as const, startsAt: Date.parse('2026-02-08T07:30Z') };
+    expect(calculateNextRun(monthly.startsAt, monthly)).toBe(gap);
+    expect(calculateNextRun(gap, monthly)).toBe(Date.parse('2026-04-08T06:30Z'));
+  });
+
   it('chunks IN clauses and multi-row INSERTs strictly within D1 maxBindParams', () => {
     const ids = Array.from({ length: 250 }, (_, i) => `id-${i}`);
     const inStmts = buildChunkedInStatements('SELECT * FROM reminders WHERE id IN ', '', ids, 90);

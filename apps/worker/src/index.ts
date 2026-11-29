@@ -7,11 +7,12 @@ import {
 } from '@tickbell/core';
 import { CfRateLimiter } from './cf-ratelimit';
 import { createCfHttpTransport } from './cf-transport';
+import { commitWorkerRestore, runWorkerCron } from './cron-guard';
 import { D1DbAdapter } from './d1-adapter';
 import { ensureD1Schema } from './d1-schema';
 import type { WorkerEnv } from './env';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 
 function parseIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (!raw || !raw.trim()) return fallback;
@@ -68,9 +69,11 @@ export function buildWorkerCore(env: WorkerEnv) {
     },
   };
 
-  return createCoreApp({
+  const db = new D1DbAdapter(env.DB);
+  const bundle = createCoreApp({
     config,
-    db: new D1DbAdapter(env.DB),
+    db,
+    commitRestore: (stmts) => commitWorkerRestore(db, stmts),
     http: createCfHttpTransport(),
     rateLimiter: new CfRateLimiter(env.LOGIN_RATE_LIMITER),
     getRuntimeMeta: () => runtimeMeta,
@@ -85,6 +88,7 @@ export function buildWorkerCore(env: WorkerEnv) {
       return c.json({ error: '静态资源绑定缺失' }, 404);
     },
   });
+  return { ...bundle, runCron: () => runWorkerCron(db, () => bundle.scheduler.runTick()) };
 }
 
 export default {
@@ -115,8 +119,7 @@ export default {
   scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): void {
     ctx.waitUntil(
       ensureD1Schema(env.DB).then(() => {
-        const { scheduler } = buildWorkerCore(env);
-        return scheduler.runTick();
+        return buildWorkerCore(env).runCron();
       }),
     );
   },

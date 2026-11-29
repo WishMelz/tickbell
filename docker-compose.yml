@@ -13,19 +13,21 @@ services:
     container_name: tickbell
     restart: unless-stopped
     ports:
-      # 宿主机端口:容器端口（如需改对外端口，直接修改左侧，例如 "0.0.0.0:8080:3000"）
-      # 若同机前方有 Nginx / Caddy / 1Panel 反代，建议改为 "127.0.0.1:3000:3000"
-      - "0.0.0.0:3000:3000"
+      # HOST 和 PORT 指宿主机监听地址与端口；容器内始终监听 0.0.0.0:3000。
+      - target: 3000
+        published: "${PORT:-3000}"
+        host_ip: "${HOST:-0.0.0.0}"
+        protocol: tcp
     volumes:
       # 挂载整个数据目录，同时持久化 tickbell.db、WAL 文件及每日 backups/
       - ./data:/data
     environment:
+      HOST: "0.0.0.0"
       PORT: "3000"
       DB_PATH: "/data/tickbell.db"
       BACKUP_DIR: "/data/backups"
       # 可选配置（默认已适配常见场景，按需取消注释修改）：
       # COOKIE_SECURE: "auto"          # auto 自动识别 HTTP/HTTPS；纯 HTTPS 反代可改 true
-      # TRUST_PROXY: "true"            # 位于 Nginx/Caddy/1Panel 反代后保持 true；公网直连建议改 false
       # ALLOW_PRIVATE_URLS: "true"     # 允许推送到内网 / Docker 自建通知服务（如自建 Bark）
       # MISSED_GRACE_MINUTES: "60"     # 服务重启错过提醒的补发宽限窗口（分钟）
       # DELIVERY_RETENTION_DAYS: "90"  # 投递日志保留天数

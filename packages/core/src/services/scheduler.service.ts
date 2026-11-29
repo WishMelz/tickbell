@@ -48,8 +48,7 @@ async function runWithConcurrency<T>(
 
 /**
  * Unified reminder scheduler shared by Cloudflare Cron Triggers and Node.js interval polling.
- * Uses subrequest-budget-aware claiming so even hundreds of simultaneously due reminders
- * never exceed Cloudflare Workers Free Plan's 50-subrequest limit.
+ * Limits newly claimed deliveries per tick; provider DNS and retries have separate costs.
  */
 export class CoreScheduler {
   private paused = false;
@@ -127,23 +126,18 @@ export class CoreScheduler {
       const tasks: ClaimedDeliveryTask[] = [];
 
       if (due.length > 0) {
-        const channelMap = await this.remindersRepo.getChannelIdsMap(due.map((r) => r.id));
+        const channelMap = await this.remindersRepo.getChannelIdsMap(due.map((r) => r.id), true);
         let remainingBudget = this.config.maxDeliveriesPerTick;
 
         for (const reminder of due) {
           const channelIds = channelMap.get(reminder.id) ?? [];
           const latenessMs = Math.max(0, now - reminder.next_run_at);
-          const tooLate = latenessMs > graceMs;
-
-          // Skipped reminders do not consume outbound HTTP subrequest budget.
-          // For live reminders, if channels exceed remaining budget (and we already claimed at least one task),
-          // leave this reminder for the next minute's Cron tick rather than exceeding CF subrequest limits.
-          if (!tooLate && channelIds.length > remainingBudget && tasks.length > 0) {
-            break;
-          }
-
+          // Receipts carry progress across ticks and restarts. Once an occurrence has started,
+          // its remaining channels should not expire solely because of our own budget.
+          const skip = !reminder.occurrence_started && latenessMs > graceMs;
+          const slice = skip ? channelIds : channelIds.slice(0, remainingBudget);
           try {
-            const claimed = await this.claimAndAdvanceReminder(reminder, channelIds, now, graceMs);
+            const claimed = await this.claimAndAdvanceReminder(reminder, slice, now, skip, slice.length === channelIds.length);
             tasks.push(...claimed);
             remainingBudget -= claimed.length;
             if (remainingBudget <= 0) break;
@@ -244,13 +238,12 @@ export class CoreScheduler {
     reminder: DueReminderRow,
     channelIds: readonly string[],
     now: number,
-    graceMs: number,
+    tooLate: boolean,
+    completeOccurrence: boolean,
   ): Promise<ClaimedDeliveryTask[]> {
     const latenessMs = Math.max(0, now - reminder.next_run_at);
-    const tooLate = latenessMs > graceMs;
     const isLate = latenessMs > 60_000;
     const timezone = reminder.effective_timezone;
-    const expectedVersionAfterAdvance = reminder.schedule_version + 1;
 
     const advanceStmt: SqlStatement =
       reminder.is_repeating === 0 || !reminder.repeat_every || !reminder.repeat_unit
@@ -273,7 +266,7 @@ export class CoreScheduler {
             now,
           );
 
-    const stmts: SqlStatement[] = [advanceStmt];
+    const stmts: SqlStatement[] = [];
     const planned: Array<{
       stmtIndex: number;
       deliveryId: string;
@@ -289,7 +282,7 @@ export class CoreScheduler {
         id: deliveryId,
         eventId,
         reminderId: reminder.id,
-        expectedVersionAfterAdvance,
+        expectedVersion: reminder.schedule_version,
         scheduledAt: reminder.next_run_at,
         channelId,
         status: tooLate ? 'skipped' : 'pending',
@@ -306,8 +299,11 @@ export class CoreScheduler {
       stmts.push(insertStmt, receiptStmt);
     }
 
+    // No other writer can change the snapshot between the inserts and this final CAS.
+    const advanceIndex = stmts.length;
+    if (completeOccurrence) stmts.push(advanceStmt);
     const results = await this.db.batch(stmts);
-    if ((results[0]?.changes ?? 0) === 0) {
+    if (completeOccurrence && (results[advanceIndex]?.changes ?? 0) === 0) {
       return [];
     }
 

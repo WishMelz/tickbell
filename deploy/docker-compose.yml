@@ -7,14 +7,18 @@ services:
     container_name: tickbell
     restart: unless-stopped
     ports:
-      # 宿主机仅暴露一个端口（同时托管前端页面与 /api 接口）
-      - "0.0.0.0:${PORT:-3000}:${PORT:-3000}"
+      # HOST 和 PORT 指宿主机监听地址与端口；容器内始终监听 0.0.0.0:3000。
+      - target: 3000
+        published: "${PORT:-3000}"
+        host_ip: "${HOST:-0.0.0.0}"
+        protocol: tcp
     # 无需填写密码或密钥；首次启动打开网页设置并自动保存在 ./data/tickbell.db 中
     env_file:
       - path: .env
         required: false
     environment:
-      PORT: "${PORT:-3000}"
+      HOST: "0.0.0.0"
+      PORT: "3000"
       DB_PATH: "${DB_PATH:-/data/tickbell.db}"
       BACKUP_DIR: "${BACKUP_DIR:-/data/backups}"
     volumes:

@@ -94,7 +94,7 @@ const columns: QTableColumn<ReminderView>[] = [
   { name: 'repeat', label: '重复规则', field: 'isRepeating', align: 'left', headerStyle: 'width: 82px' },
   { name: 'channels', label: '通知渠道', field: 'channelIds', align: 'left', headerStyle: 'width: 174px' },
   { name: 'status', label: '状态', field: 'enabled', align: 'left', headerStyle: 'width: 88px' },
-  { name: 'actions', label: '操作', field: 'id', align: 'right', headerStyle: 'width: 140px' },
+  { name: 'actions', label: '操作', field: 'id', align: 'center', headerStyle: 'width: 154px' },
 ];
 
 const pagination = ref({ page: 1, rowsPerPage: 20, rowsNumber: 0 });
@@ -631,27 +631,57 @@ function tooltipContent(text: string): string {
 
       <template #body-cell-actions="props">
         <q-td :props="props" class="actions-cell">
-          <q-btn flat round dense :icon="icons.edit" aria-label="编辑" @click="openEdit(props.row)">
-            <q-tooltip>编辑</q-tooltip>
-          </q-btn>
-          <q-btn
-            v-if="!props.row.completed"
-            flat
-            round
-            dense
-            :color="props.row.enabled ? 'warning' : 'positive'"
-            :icon="props.row.enabled ? icons.pause : icons.play"
-            :aria-label="props.row.enabled ? '暂停' : '启用'"
-            @click="toggleEnabled(props.row)"
-          >
-            <q-tooltip>{{ props.row.enabled ? '暂停' : '启用' }}</q-tooltip>
-          </q-btn>
-          <q-btn flat round dense :icon="icons.history" aria-label="查看日志" @click="openDeliveries(props.row)">
-            <q-tooltip>查看发送日志</q-tooltip>
-          </q-btn>
-          <q-btn flat round dense color="negative" :icon="icons.delete" aria-label="删除" @click="removeReminder(props.row)">
-            <q-tooltip>删除</q-tooltip>
-          </q-btn>
+          <div class="action-group">
+            <q-btn
+              flat
+              dense
+              unelevated
+              class="row-action-btn"
+              :icon="icons.edit"
+              aria-label="编辑"
+              @click="openEdit(props.row)"
+            >
+              <q-tooltip anchor="top middle" self="bottom middle" :offset="[0, 6]">编辑</q-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="!props.row.completed"
+              flat
+              dense
+              unelevated
+              class="row-action-btn"
+              :class="props.row.enabled ? 'row-action-btn--warning' : 'row-action-btn--positive'"
+              :icon="props.row.enabled ? icons.pause : icons.play"
+              :aria-label="props.row.enabled ? '暂停' : '启用'"
+              @click="toggleEnabled(props.row)"
+            >
+              <q-tooltip anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                {{ props.row.enabled ? '暂停' : '启用' }}
+              </q-tooltip>
+            </q-btn>
+            <span v-else class="row-action-spacer" aria-hidden="true" />
+            <q-btn
+              flat
+              dense
+              unelevated
+              class="row-action-btn"
+              :icon="icons.history"
+              aria-label="查看日志"
+              @click="openDeliveries(props.row)"
+            >
+              <q-tooltip anchor="top middle" self="bottom middle" :offset="[0, 6]">查看发送日志</q-tooltip>
+            </q-btn>
+            <q-btn
+              flat
+              dense
+              unelevated
+              class="row-action-btn row-action-btn--danger"
+              :icon="icons.delete"
+              aria-label="删除"
+              @click="removeReminder(props.row)"
+            >
+              <q-tooltip anchor="top middle" self="bottom middle" :offset="[0, 6]">删除</q-tooltip>
+            </q-btn>
+          </div>
         </q-td>
       </template>
 
@@ -878,6 +908,10 @@ function tooltipContent(text: string): string {
     padding-left: 12px;
     padding-right: 4px;
   }
+  :deep(thead th:last-child),
+  :deep(tbody td:last-child) {
+    padding-right: 20px;
+  }
   :deep(thead th) {
     padding: 11px 10px;
     font-weight: 600;
@@ -1005,7 +1039,56 @@ function tooltipContent(text: string): string {
 }
 .actions-cell {
   white-space: nowrap;
-  width: 132px;
+}
+.action-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+.row-action-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--app-text-2);
+  transition: background-color 0.16s ease, color 0.16s ease;
+  :deep(.q-icon) {
+    font-size: 18px;
+  }
+  &:hover {
+    color: var(--q-primary);
+    background: color-mix(in srgb, var(--q-primary) 11%, transparent);
+  }
+}
+.row-action-btn--warning {
+  color: color-mix(in srgb, var(--q-warning) 82%, var(--app-text-2));
+  &:hover {
+    color: var(--q-warning);
+    background: color-mix(in srgb, var(--q-warning) 14%, transparent);
+  }
+}
+.row-action-btn--positive {
+  color: color-mix(in srgb, var(--q-positive) 84%, var(--app-text-2));
+  &:hover {
+    color: var(--q-positive);
+    background: color-mix(in srgb, var(--q-positive) 14%, transparent);
+  }
+}
+.row-action-btn--danger {
+  color: color-mix(in srgb, var(--q-negative) 72%, var(--app-text-2));
+  &:hover {
+    color: var(--q-negative);
+    background: color-mix(in srgb, var(--q-negative) 12%, transparent);
+  }
+}
+.row-action-spacer {
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
 }
 
 .mobile-grid {

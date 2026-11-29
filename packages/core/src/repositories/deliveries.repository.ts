@@ -1,4 +1,5 @@
 import type { DbAdapter, SqlStatement } from '../ports/index';
+import { DUE_SNAPSHOT } from './reminders.repository';
 
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'retrying' | 'skipped';
 export const DELIVERY_STATUSES: readonly DeliveryStatus[] = ['pending', 'sent', 'failed', 'retrying', 'skipped'];
@@ -92,16 +93,12 @@ export class DeliveriesRepository {
     });
   }
 
-  /**
-   * Conditional idempotent claim statement safe to combine inside a `db.batch()` after an optimistic reminder advance.
-   * Only inserts when the reminder matches `expectedVersionAfterAdvance` (proving the preceding advance succeeded)
-   * and no receipt exists yet.
-   */
+  /** Claim against the original due snapshot, before advancing it in the same transaction. */
   claimStatements(params: {
     id: string;
     eventId: string;
     reminderId: string;
-    expectedVersionAfterAdvance: number;
+    expectedVersion: number;
     scheduledAt: number;
     channelId: string;
     status: 'pending' | 'skipped';
@@ -116,7 +113,7 @@ export class DeliveriesRepository {
             SELECT ?, ?, ?, ?, ?, ?, 0, ?, ?, ?
             WHERE EXISTS (
               SELECT 1 FROM reminders
-              WHERE id = ? AND schedule_version = ? AND deleted_at IS NULL
+              WHERE ${DUE_SNAPSHOT}
             )
             AND NOT EXISTS (
               SELECT 1 FROM delivery_receipts
@@ -133,7 +130,8 @@ export class DeliveriesRepository {
         params.now,
         params.now,
         params.reminderId,
-        params.expectedVersionAfterAdvance,
+        params.scheduledAt,
+        params.expectedVersion,
         params.reminderId,
         params.scheduledAt,
         params.channelId,
@@ -159,7 +157,7 @@ export class DeliveriesRepository {
     sentAt: number | null;
     now: number;
   }): Promise<void> {
-    await this.db.run({
+    const update: SqlStatement = {
       sql: `UPDATE deliveries SET
               status = ?,
               attempts = attempts + 1,
@@ -180,7 +178,22 @@ export class DeliveriesRepository {
         params.now,
         params.id,
       ],
-    });
+    };
+    if (params.status === 'retrying') {
+      // Deletion may commit while an already issued HTTP request is still in flight.
+      await this.db.batch([update, this.cancelDeletedRetry(params.id, params.now)]);
+    } else {
+      await this.db.run(update);
+    }
+  }
+
+  private cancelDeletedRetry(id: string, now: number): SqlStatement {
+    return {
+      sql: `UPDATE deliveries SET status='skipped', next_retry_at=NULL, error='提醒已删除，已取消自动重试', updated_at=?
+            WHERE id=? AND status='retrying' AND EXISTS (
+              SELECT 1 FROM reminders r WHERE r.id=deliveries.reminder_id AND r.deleted_at IS NOT NULL)`,
+      params: [now, id],
+    };
   }
 
   async markFailedWithoutAttempt(id: string, error: string, now: number): Promise<void> {
@@ -190,13 +203,20 @@ export class DeliveriesRepository {
     });
   }
 
+  async skipDeletedClaim(id: string, now: number): Promise<void> {
+    await this.db.run({
+      sql: `UPDATE deliveries SET status='skipped', next_retry_at=NULL, error='提醒已删除，已取消自动重试', updated_at=?
+            WHERE id=? AND status='pending'`, params: [now, id],
+    });
+  }
+
   async claimScheduledRetry(id: string, expectedAttempts: number, now: number): Promise<boolean> {
-    const info = await this.db.run({
+    const [, claim] = await this.db.batch([this.cancelDeletedRetry(id, now), {
       sql: `UPDATE deliveries SET status = 'pending', next_retry_at = NULL, updated_at = ?
             WHERE id = ? AND status = 'retrying' AND attempts = ?`,
       params: [now, id, expectedAttempts],
-    });
-    return info.changes > 0;
+    }]);
+    return (claim?.changes ?? 0) > 0;
   }
 
   async claimManualRetry(id: string, now: number): Promise<boolean> {

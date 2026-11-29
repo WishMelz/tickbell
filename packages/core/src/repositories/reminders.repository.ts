@@ -2,6 +2,10 @@ import type { RepeatUnit } from '../common/repeat';
 import { buildChunkedInStatements, buildMultiRowInsertStatements } from '../db/chunking';
 import type { DbAdapter, SqlStatement } from '../ports/index';
 
+// Bind [id, next_run_at, schedule_version] in both the claim and the final advance.
+export const DUE_SNAPSHOT = `id = ? AND next_run_at = ? AND schedule_version = ?
+  AND enabled = 1 AND completed = 0 AND deleted_at IS NULL`;
+
 export interface ReminderRow {
   id: string;
   title: string;
@@ -25,6 +29,7 @@ export interface ReminderRow {
 
 export interface DueReminderRow extends ReminderRow {
   effective_timezone: string;
+  occurrence_started: number;
 }
 
 export type ReminderStatusFilter = 'active' | 'paused' | 'completed';
@@ -181,11 +186,15 @@ export class RemindersRepository {
     return map;
   }
 
-  async getChannelIdsMap(reminderIds: readonly string[]): Promise<Map<string, string[]>> {
+  async getChannelIdsMap(reminderIds: readonly string[], unclaimedOnly = false): Promise<Map<string, string[]>> {
     const map = new Map<string, string[]>();
     if (!reminderIds.length) return map;
     const stmts = buildChunkedInStatements(
-      'SELECT reminder_id, channel_id FROM reminder_channels WHERE reminder_id IN ',
+      unclaimedOnly
+        ? `SELECT rc.reminder_id, rc.channel_id FROM reminder_channels rc JOIN reminders r ON r.id = rc.reminder_id
+           WHERE NOT EXISTS (SELECT 1 FROM delivery_receipts dr WHERE dr.reminder_id = r.id
+             AND dr.scheduled_at = r.next_run_at AND dr.channel_id = rc.channel_id) AND rc.reminder_id IN `
+        : 'SELECT reminder_id, channel_id FROM reminder_channels WHERE reminder_id IN ',
       ' ORDER BY channel_id',
       reminderIds,
       this.db.maxBindParams,
@@ -212,7 +221,9 @@ export class RemindersRepository {
   async findDue(now: number, limit = 50): Promise<DueReminderRow[]> {
     return this.db.all<DueReminderRow>({
       sql: `SELECT reminders.*, COALESCE(timezone,
-              (SELECT value FROM settings WHERE key = 'global_timezone'), 'UTC') AS effective_timezone
+              (SELECT value FROM settings WHERE key = 'global_timezone'), 'UTC') AS effective_timezone,
+              EXISTS (SELECT 1 FROM delivery_receipts dr WHERE dr.reminder_id = reminders.id
+                AND dr.scheduled_at = reminders.next_run_at) AS occurrence_started
             FROM reminders
             WHERE enabled = 1 AND completed = 0 AND deleted_at IS NULL AND next_run_at <= ?
             ORDER BY next_run_at ASC
@@ -340,6 +351,10 @@ export class RemindersRepository {
         sql: 'DELETE FROM reminder_channels WHERE reminder_id = ?',
         params: [id],
       },
+      {
+        sql: `UPDATE deliveries SET status='skipped', next_retry_at=NULL, error='提醒已删除，已取消自动重试', updated_at=?
+              WHERE reminder_id=? AND status='retrying'`, params: [now, id],
+      },
     ];
   }
 
@@ -384,8 +399,7 @@ export class RemindersRepository {
     return {
       sql: `UPDATE reminders
             SET enabled = 0, completed = 1, schedule_version = schedule_version + 1, updated_at = ?
-            WHERE id = ? AND next_run_at = ? AND schedule_version = ?
-              AND enabled = 1 AND completed = 0 AND deleted_at IS NULL`,
+            WHERE ${DUE_SNAPSHOT}`,
       params: [now, id, expectedNextRunAt, expectedVersion],
     };
   }
@@ -400,8 +414,7 @@ export class RemindersRepository {
     return {
       sql: `UPDATE reminders
             SET next_run_at = ?, schedule_version = schedule_version + 1, updated_at = ?
-            WHERE id = ? AND next_run_at = ? AND schedule_version = ?
-              AND enabled = 1 AND completed = 0 AND deleted_at IS NULL`,
+            WHERE ${DUE_SNAPSHOT}`,
       params: [newNextRunAt, now, id, expectedNextRunAt, expectedVersion],
     };
   }

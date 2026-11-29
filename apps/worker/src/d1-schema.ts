@@ -128,56 +128,75 @@ export function resetD1SchemaCache(): void {
   inflight = null;
 }
 
-/**
- * Ensures the D1 schema exists once per Worker isolate.
- * - Warm isolate: returns immediately (0 queries).
- * - Cold start on existing DB: 1 lightweight `sqlite_master` check (0 writes).
- * - First boot on freshly provisioned empty D1: 1 atomic `db.batch()` creates all tables & indexes.
- */
-export async function ensureD1Schema(db: D1Database | undefined): Promise<void> {
-  if (!db) {
-    throw new Error('Cloudflare D1 binding "DB" is missing');
+const BASELINE = '0001_init.sql';
+const SOFT_DELETE = '0002_channel_soft_delete.sql';
+// Match Wrangler's default D1 migration ledger, including its unique filename constraint.
+const CREATE_LEDGER = `CREATE TABLE IF NOT EXISTS d1_migrations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+)`;
+
+// CREATE TABLE IF NOT EXISTS cannot detect a partially imported legacy table. Prepare a
+// zero-row read of the required columns before adopting that database into Wrangler's ledger.
+const CHECK_BASELINE = `SELECT s.key, s.value, s.updated_at,
+  p.id, p.name, p.protocol, p.host, p.port, p.username, p.password, p.enabled, p.created_at, p.updated_at,
+  c.id, c.name, c.type, c.enabled, c.config, c.created_at, c.updated_at, c.proxy_id,
+  r.id, r.title, r.content, r.content_html, r.category, r.tags, r.timezone, r.starts_at, r.is_repeating,
+  r.repeat_every, r.repeat_unit, r.enabled, r.completed, r.next_run_at, r.schedule_version, r.deleted_at, r.created_at, r.updated_at,
+  rc.reminder_id, rc.channel_id, d.id, d.event_id, d.reminder_id, d.scheduled_at, d.channel_id, d.status,
+  d.attempts, d.next_retry_at, d.http_status, d.error, d.response_summary, d.sent_at, d.created_at, d.updated_at,
+  dr.reminder_id, dr.scheduled_at, dr.channel_id
+  FROM settings s, proxies p, channels c, reminders r, reminder_channels rc, deliveries d, delivery_receipts dr LIMIT 0`;
+
+async function initialize(db: D1Database): Promise<void> {
+  const names = [...REQUIRED_TABLES, 'd1_migrations'];
+  const tables = await db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => '?').join(',')})`)
+    .bind(...names).all<{ name: string }>();
+  const present = new Set(tables.results.map((r) => r.name));
+  const recorded = new Set<string>();
+  if (present.has('d1_migrations')) {
+    const rows = await db.prepare('SELECT name FROM d1_migrations WHERE name IN (?, ?)').bind(BASELINE, SOFT_DELETE).all<{ name: string }>();
+    for (const row of rows.results) recorded.add(row.name);
+  } else {
+    await db.prepare(CREATE_LEDGER).run();
   }
+  if (!recorded.has(BASELINE) || REQUIRED_TABLES.some((t) => !present.has(t))) {
+    // All 0001 statements are idempotent (including index creation and seed data).
+    try {
+      await db.batch(D1_SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+    } catch {
+      for (const sql of D1_SCHEMA_STATEMENTS) await db.prepare(sql).run();
+    }
+    await db.prepare(CHECK_BASELINE).all();
+  }
+  const record = (name: string) => db.prepare('INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)').bind(name);
+  if (!recorded.has(BASELINE)) await record(BASELINE).run();
+
+  const readColumn = async () => {
+    const columns = await db.prepare('PRAGMA table_info(channels)').all<{ name: string; type: string; notnull: number }>();
+    return columns.results.find((col) => col.name === 'deleted_at');
+  };
+  let column = await readColumn();
+  if (!column) {
+    try {
+      // The non-idempotent ALTER must commit with its ledger entry, even if the Worker is interrupted.
+      await db.batch([db.prepare('ALTER TABLE channels ADD COLUMN deleted_at INTEGER'), record(SOFT_DELETE)]);
+      return;
+    } catch (error) {
+      if (!/duplicate column name/i.test(String(error))) throw error;
+      // Another cold start or the CLI won the ALTER. Inspect its result before adopting it.
+      column = await readColumn();
+    }
+  }
+  if (column?.type.toUpperCase() !== 'INTEGER' || column.notnull !== 0) {
+    throw new Error('channels.deleted_at must be a nullable INTEGER; refusing to record 0002');
+  }
+  if (!recorded.has(SOFT_DELETE)) await record(SOFT_DELETE).run();
+}
+
+/** Bootstrap or adopt a D1 database once per isolate; failures are retryable. */
+export async function ensureD1Schema(db: D1Database | undefined): Promise<void> {
+  if (!db) throw new Error('Cloudflare D1 binding "DB" is missing');
   if (schemaReady) return;
-  if (inflight) return inflight;
-
-  inflight = (async () => {
-    const placeholders = REQUIRED_TABLES.map(() => '?').join(', ');
-    const check = await db
-      .prepare(`SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`)
-      .bind(...REQUIRED_TABLES)
-      .first<{ cnt: number }>();
-
-    if (Number(check?.cnt ?? 0) < REQUIRED_TABLES.length) {
-      const statements = D1_SCHEMA_STATEMENTS.map((sql) => db.prepare(sql));
-      try {
-        await db.batch(statements);
-      } catch {
-        // Fallback: if batch DDL fails on a specific D1 runtime edge case, run statements sequentially.
-        for (const sql of D1_SCHEMA_STATEMENTS) {
-          await db.prepare(sql).run();
-        }
-      }
-    }
-
-    // Incremental migration 0002: channels.deleted_at for soft-deleting log-referenced channels.
-    const cols = await db.prepare('PRAGMA table_info(channels)').all<{ name: string }>();
-    const hasDeletedAt = (cols.results ?? []).some((col) => col.name === 'deleted_at');
-    if (!hasDeletedAt) {
-      try {
-        await db.prepare('ALTER TABLE channels ADD COLUMN deleted_at INTEGER').run();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        if (!/duplicate column name/i.test(msg)) {
-          throw err;
-        }
-      }
-    }
-
-    schemaReady = true;
-  })().finally(() => {
-    inflight = null;
-  });
-
+  inflight ??= initialize(db).then(() => { schemaReady = true; }).finally(() => { inflight = null; });
   return inflight;
 }

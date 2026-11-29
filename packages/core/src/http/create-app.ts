@@ -15,6 +15,7 @@ import {
   type HttpTransport,
   type RateLimiter,
   type RuntimeStatusMeta,
+  type SqlStatement,
   type UpdateCheckResult,
 } from '../ports/index';
 import { ChannelsRepository } from '../repositories/channels.repository';
@@ -38,6 +39,7 @@ export interface CreateCoreAppDeps {
   rateLimiter: RateLimiter;
   getRuntimeMeta: () => RuntimeStatusMeta;
   autoBackupStorage?: AutoBackupStorage;
+  commitRestore?: (statements: readonly SqlStatement[]) => Promise<void>;
   extraProviders?: readonly ChannelProvider[];
   logger?: CoreLogger;
   /** Optional runtime-specific client IP extractor (e.g. CF-Connecting-IP on Workers, socket/XFF on Node). */
@@ -126,6 +128,7 @@ export function createCoreApp(deps: CreateCoreAppDeps): CoreAppBundle {
     logger,
     deps.autoBackupStorage,
     scheduler,
+    deps.commitRestore,
   );
 
   const app = new Hono();
@@ -201,21 +204,22 @@ export function createCoreApp(deps: CreateCoreAppDeps): CoreAppBundle {
   app.get('/api/health', async (c) => {
     const [dbOk, heartbeat] = await Promise.all([deps.db.ping(), settings.getCronHeartbeat()]);
     const meta = deps.getRuntimeMeta();
-    let schedulerHealthy = true;
+    let schedulerHealthy: boolean | null = true;
     if (meta.schedulerEnabled) {
       if (heartbeat) {
         schedulerHealthy = Date.now() - heartbeat.lastTickAt <= deps.config.healthHeartbeatMaxAgeMs;
       } else if (meta.startedAt) {
         const startedMs = Date.parse(meta.startedAt);
         schedulerHealthy = Date.now() - startedMs <= deps.config.healthHeartbeatMaxAgeMs;
+      } else {
+        schedulerHealthy = null; // No CF start time or completed tick yet.
       }
-      // On stateless CF Workers before the very first Cron runs, allow healthy=true while dbOk
     }
-    const ok = dbOk && schedulerHealthy;
+    const ok = dbOk && schedulerHealthy !== false;
     return c.json(
       {
         data: {
-          status: ok ? 'ok' : 'degraded',
+          status: !ok ? 'degraded' : schedulerHealthy === null ? 'starting' : 'ok',
           runtime: meta.runtime,
           db: dbOk ? 'ok' : 'error',
           scheduler: {
