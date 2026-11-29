@@ -123,6 +123,18 @@ export interface RuntimeStatusMeta {
   };
 }
 
+export interface UpdateCheckResult {
+  supported: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error?: string | null;
+}
+
 export interface CoreConfig {
   version: string;
   runtime: RuntimeKind;

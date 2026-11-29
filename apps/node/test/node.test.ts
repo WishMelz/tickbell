@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadNodeConfig } from '../src/config';
 import { createNodeRuntime, type NodeRuntimeHandle } from '../src/create-node-app';
+import { compareSemver, createGitHubReleaseChecker } from '../src/update-checker';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const D1_DIR = path.resolve(__dirname, '../../../migrations/d1');
@@ -216,5 +217,51 @@ describe('TickBell 2.0 Node/Docker runtime & migration parity', () => {
       body: JSON.stringify({ password: 'wrong-password' }),
     });
     expect(blocked.status).toBe(429);
+  });
+
+  it('compares semver correctly and caches GitHub Release update checks', async () => {
+    expect(compareSemver('v2.1.0', '2.0.0')).toBeGreaterThan(0);
+    expect(compareSemver('2.0.0', 'v2.0.0')).toBe(0);
+    expect(compareSemver('1.9.9', '2.0.0')).toBeLessThan(0);
+    expect(compareSemver('2.1.0', '2.1.0-beta.1')).toBeGreaterThan(0);
+
+    let fetchCalls = 0;
+    const checker = createGitHubReleaseChecker({
+      enabled: true,
+      currentVersion: '2.0.0',
+      releaseApiUrl: 'https://api.github.com/repos/WishMelz/tickbell/releases/latest',
+      cacheTtlMs: 60_000,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v2.1.0',
+            html_url: 'https://github.com/WishMelz/tickbell/releases/tag/v2.1.0',
+            body: '- 新增版本更新提醒',
+            published_at: '2026-11-27T00:00:00Z',
+            draft: false,
+            prerelease: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+
+    const r1 = await checker(false);
+    expect(r1.supported).toBe(true);
+    expect(r1.hasUpdate).toBe(true);
+    expect(r1.latestVersion).toBe('2.1.0');
+    expect(r1.releaseUrl).toBe('https://github.com/WishMelz/tickbell/releases/tag/v2.1.0');
+    expect(fetchCalls).toBe(1);
+
+    // Cached hit should not re-fetch
+    const r2 = await checker(false);
+    expect(r2.latestVersion).toBe('2.1.0');
+    expect(fetchCalls).toBe(1);
+
+    // Force refresh bypasses cache
+    const r3 = await checker(true);
+    expect(r3.latestVersion).toBe('2.1.0');
+    expect(fetchCalls).toBe(2);
   });
 });
