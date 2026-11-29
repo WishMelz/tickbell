@@ -4,7 +4,11 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import type { D1Database, ExecutionContext, RateLimit, ScheduledController } from '@cloudflare/workers-types';
 import { describe, expect, it, vi } from 'vitest';
-import { D1_SCHEMA_STATEMENTS, resetD1SchemaCache } from '../src/d1-schema';
+import { D1_SCHEMA_STATEMENTS, ensureD1Schema, resetD1SchemaCache } from '../src/d1-schema';
+import { D1DbAdapter } from '../src/d1-adapter';
+import { commitWorkerRestore, runWorkerCron } from '../src/cron-guard';
+import { SETTING_CF_CRON_LEASE } from '@tickbell/core';
+import { checkClaimAfterEdit } from '../../../packages/core/test/claim-race';
 import workerEntry, { buildWorkerCore } from '../src/index';
 import type { WorkerEnv } from '../src/env';
 
@@ -128,6 +132,117 @@ function createMockRateLimiter(max = 5): RateLimit {
 }
 
 describe('Cloudflare Worker + strict D1 100-param integration', () => {
+  it('discards a stale due snapshot on D1 without consuming the delivery receipt', async () => {
+    const { d1, sqlite } = createStrictMockD1();
+    const sent: string[] = [];
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)).reminder.title);
+      return Response.json({});
+    });
+    try {
+      await checkClaimAfterEdit(buildWorkerCore({ DB: d1 }), new D1DbAdapter(d1), sent);
+    } finally { post.mockRestore(); sqlite.close(); }
+  });
+
+  it('continues a wide occurrence across Cron invocations within budget, alongside independent retries', async () => {
+    const { d1, sqlite } = createStrictMockD1();
+    const env = { DB: d1, CRON_MAX_DELIVERIES_PER_TICK: '2', CRON_MAX_RETRIES_PER_TICK: '1', MISSED_GRACE_MINUTES: '1' };
+    const app = buildWorkerCore(env);
+    const now = Date.UTC(2026, 8, 21, 12);
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const ch = await app.channels.create({ type: 'webhook', enabled: true, name: `ch${i}`, config: { url: `https://api.day.app/ch${i}` } });
+      ids.push(ch.id);
+    }
+    const reminder = await app.reminders.create({ title: 'wide', scheduledLocal: '2026-09-21T12:00', timezone: 'UTC', channelIds: ids });
+    const events: string[] = [];
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      events.push(JSON.parse(String(init?.body)).event_id);
+      return new Response('{}', { status: events.length === 1 ? 429 : 200 });
+    });
+    try {
+      for (const [index, expected] of [2, 2, 1, 0].entries()) {
+        const tick = await buildWorkerCore(env).scheduler.runTick(now + index * 120_000);
+        expect(tick.claimedDeliveries).toBe(expected);
+        expect(tick.executedRetries).toBe(index === 1 ? 1 : 0);
+        expect((await app.reminders.getById(reminder.id)).completed).toBe(index >= 2);
+      }
+      expect(events).toHaveLength(6);
+      expect(new Set(events).size).toBe(5);
+      expect(sqlite.prepare("SELECT COUNT(DISTINCT channel_id) n FROM deliveries WHERE status='sent'").get()).toEqual({ n: 5 });
+    } finally { send.mockRestore(); sqlite.close(); }
+  });
+
+  it('reports the first Cron as unverified, and distinguishes a fresh heartbeat from a stale one', async () => {
+    const { d1, sqlite } = createStrictMockD1();
+    const worker = buildWorkerCore({ DB: d1 });
+    const health = async () => {
+      const response = await worker.app.request('http://localhost/api/health');
+      return { http: response.status, body: await response.json() };
+    };
+    try {
+      expect(await health()).toMatchObject({ http: 200, body: { data: { status: 'starting', scheduler: { healthy: null, lastTickAt: null } } } });
+      await worker.runCron();
+      expect(await health()).toMatchObject({ http: 200, body: { data: { status: 'ok', scheduler: { healthy: true } } } });
+      await worker.settings.saveCronHeartbeat({ lastTickAt: Date.now() - 360_000, lastTickDurationMs: 1 });
+      expect(await health()).toMatchObject({ http: 503, body: { data: { status: 'degraded', scheduler: { healthy: false } } } });
+    } finally { sqlite.close(); }
+  });
+
+  it('does not restore or start a second Cron over a delivery running in another invocation', async () => {
+    const { d1, sqlite } = createStrictMockD1();
+    const env = { DB: d1 };
+    const admin = buildWorkerCore(env);
+    const now = new Date().toISOString().slice(0, 16);
+    const ch = await admin.channels.create({ name: 'local', type: 'webhook', enabled: true, config: { url: 'https://api.day.app/test' } });
+    await admin.reminders.create({ title: 'due', timezone: 'UTC', scheduledLocal: now, channelIds: [ch.id] });
+    const snapshot = await admin.backup.export();
+    let started!: () => void, finish!: () => void;
+    const sending = new Promise<void>((r) => { started = r; });
+    const response = new Promise<void>((r) => { finish = r; });
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { started(); await response; return Response.json({}); });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const cron = buildWorkerCore(env).runCron();
+    try {
+      await sending;
+      await buildWorkerCore(env).runCron();
+      const refused = expect(admin.backup.restore(snapshot)).rejects.toMatchObject({ statusCode: 409 });
+      await vi.advanceTimersByTimeAsync(5000);
+      await refused;
+      expect(sqlite.prepare('SELECT status FROM deliveries').get()).toEqual({ status: 'pending' });
+      expect((await admin.backup.export()).settings.some((s) => s.key === SETTING_CF_CRON_LEASE)).toBe(false);
+      const retry = admin.backup.restore(snapshot);
+      await vi.advanceTimersByTimeAsync(0);
+      finish();
+      await cron;
+      expect(sqlite.prepare('SELECT status FROM deliveries').get()).toEqual({ status: 'sent' });
+      await vi.advanceTimersByTimeAsync(1000);
+      await retry;
+      expect(sqlite.prepare('SELECT enabled FROM reminders').get()).toEqual({ enabled: 0 });
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM deliveries').get()).toEqual({ n: 0 });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { finish(); await cron; vi.useRealTimers(); send.mockRestore(); sqlite.close(); }
+  });
+
+  it('rejects a restore if Cron wins just before commit, and recovers after an abandoned lease', async () => {
+    const { d1, sqlite } = createStrictMockD1();
+    const db = new D1DbAdapter(d1);
+    const marker = { sql: "UPDATE settings SET value = 'changed' WHERE key = 'global_timezone'" };
+    const race = vi.spyOn(db, 'first').mockImplementationOnce(async () => {
+      sqlite.prepare("INSERT INTO settings VALUES (?, 'late-owner', unixepoch()*1000)").run(SETTING_CF_CRON_LEASE);
+      return null; // the preflight read was idle; the write overlaps the commit
+    });
+    try {
+      await expect(commitWorkerRestore(db, [marker])).rejects.toMatchObject({ statusCode: 409 });
+      expect(sqlite.prepare("SELECT value FROM settings WHERE key='global_timezone'").get()).toEqual({ value: 'UTC' });
+      sqlite.prepare('UPDATE settings SET updated_at=0 WHERE key=?').run(SETTING_CF_CRON_LEASE);
+      await commitWorkerRestore(db, [marker]);
+      expect(sqlite.prepare('SELECT value FROM settings WHERE key=?').get(SETTING_CF_CRON_LEASE)).toBeUndefined();
+      await expect(runWorkerCron(db, async () => { throw new Error('tick failed'); })).rejects.toThrow('tick failed');
+      expect(sqlite.prepare('SELECT value FROM settings WHERE key=?').get(SETTING_CF_CRON_LEASE)).toBeUndefined();
+    } finally { race.mockRestore(); sqlite.close(); }
+  });
+
   it('supports zero-config setup, CF capabilities, unlimited reminders pagination, 150-item batch & restore, and budgeted Cron ticks', async () => {
     const mockD1 = createStrictMockD1();
     const env: WorkerEnv = {
@@ -359,6 +474,42 @@ describe('Cloudflare Worker + strict D1 100-param integration', () => {
     }
   });
 
+  it.each(['fresh', '0001-only', 'auto-without-ledger', 'cli-first'])(
+    'reconciles %s D1 schema with the Wrangler ledger without losing existing data', async (scenario) => {
+      const { d1, sqlite } = createStrictMockD1({ preInitSchema: false });
+      try {
+        if (scenario !== 'fresh') {
+          sqlite.exec(D1_INIT_SQL);
+          sqlite.exec("INSERT INTO channels(id, name, type, created_at, updated_at) VALUES ('fixture', 'retained', 'webhook', 1, 1)");
+        }
+        if (scenario === 'auto-without-ledger' || scenario === 'cli-first') sqlite.exec(D1_MIGRATION_0002_SQL);
+        if (scenario === 'cli-first') {
+          sqlite.exec("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)");
+          sqlite.exec("INSERT INTO d1_migrations(name,applied_at) VALUES ('0001_init.sql','2001-01-01'),('0002_channel_soft_delete.sql','2001-01-02')");
+        }
+        for (let i = 0; i < 2; i++) {
+          resetD1SchemaCache();
+          await ensureD1Schema(d1);
+          expect(sqlite.prepare('SELECT name FROM d1_migrations ORDER BY id').all().map((r) => r.name)).toEqual(['0001_init.sql', '0002_channel_soft_delete.sql']);
+          expect(sqlite.prepare("SELECT type FROM pragma_table_info('channels') WHERE name='deleted_at'").get()).toEqual({ type: 'INTEGER' });
+        }
+        if (scenario !== 'fresh') expect(sqlite.prepare("SELECT name FROM channels WHERE id='fixture'").get()).toEqual({ name: 'retained' });
+        if (scenario === 'cli-first') expect(sqlite.prepare('SELECT applied_at FROM d1_migrations WHERE id=1').get()).toEqual({ applied_at: '2001-01-01' });
+      } finally { resetD1SchemaCache(); sqlite.close(); }
+    },
+  );
+
+  it('does not register an incompatible legacy column as applied', async () => {
+    const { d1, sqlite } = createStrictMockD1({ preInitSchema: false });
+    try {
+      sqlite.exec(D1_INIT_SQL);
+      sqlite.exec('ALTER TABLE channels ADD COLUMN deleted_at TEXT');
+      resetD1SchemaCache();
+      await expect(ensureD1Schema(d1)).rejects.toThrow('nullable INTEGER');
+      expect(sqlite.prepare("SELECT name FROM d1_migrations WHERE name='0002_channel_soft_delete.sql'").get()).toBeUndefined();
+    } finally { resetD1SchemaCache(); sqlite.close(); }
+  });
+
   it('keeps D1_SCHEMA_STATEMENTS in exact sync with migrations/d1/0001_init.sql', () => {
     const stripComments = (sql: string) =>
       sql
@@ -453,8 +604,9 @@ describe('Cloudflare Worker + strict D1 100-param integration', () => {
       try {
         const flakyBatchDb = {
           prepare: seqFallbackD1.d1.prepare.bind(seqFallbackD1.d1),
-          batch: async () => {
-            throw new Error('D1_ERROR: batch DDL unavailable');
+          batch: async (stmts: Parameters<D1Database['batch']>[0]) => {
+            if (stmts.length === D1_SCHEMA_STATEMENTS.length) throw new Error('D1_ERROR: baseline batch DDL unavailable');
+            return seqFallbackD1.d1.batch(stmts);
           },
         } as unknown as D1Database;
         const fallbackEnv: WorkerEnv = {

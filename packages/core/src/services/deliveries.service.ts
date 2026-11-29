@@ -210,9 +210,9 @@ export class DeliveriesService {
   async executeScheduledRetry(row: DeliveryRow, now = Date.now()): Promise<void> {
     const claimed = await this.repo.claimScheduledRetry(row.id, row.attempts, now);
     if (!claimed) return;
-    const reminder = await this.remindersRepo.findById(row.reminder_id, true);
+    const reminder = await this.remindersRepo.findById(row.reminder_id);
     if (!reminder) {
-      await this.repo.markFailedWithoutAttempt(row.id, '关联提醒不存在', now);
+      await this.repo.skipDeletedClaim(row.id, now);
       return;
     }
     const timezone = reminder.timezone ?? (await this.settings.getGlobalTimezone());

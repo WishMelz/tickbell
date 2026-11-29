@@ -181,7 +181,7 @@
 ### `POST /api/reminders` → 201 `ReminderView`
 ### `PUT /api/reminders/:id` → `ReminderView`
 计划变更（`scheduledLocal`、`timezone`、重复规则任一项变化）时：`next_run_at` 重置为新的 `starts_at`；已完成的提醒恢复成启用、未完成；`schedule_version` 加 1。
-### `DELETE /api/reminders/:id` → `null`（软删除，同时删掉渠道关联）
+### `DELETE /api/reminders/:id` → `null`（软删除，同时删掉渠道关联并取消尚未执行的自动重试；已发出的 HTTP 请求无法撤回）
 ### `POST /api/reminders/:id/enable` → `ReminderView`
 - 已完成的提醒：返回 400「已完成的提醒需要编辑时间后重新安排」。
 - 重复提醒且 `next_run_at <= now`：先跳到下一个**未来**的时间点再启用（不补发）。
@@ -218,6 +218,8 @@
 
 ### `GET /api/health` — 公开
 正常时返回 200 `{ "data": { "status": "ok", "runtime": "cloudflare" | "node", "db": "ok", "scheduler": { "enabled": true, "lastTickAt": "...", "healthy": true } } }`。
+CF 第一次 Cron 成功前，数据库可用时仍返回 HTTP 200，但 `status: "starting"`、`scheduler.healthy: null`、`lastTickAt: null`，表示调度尚未验证。之后按实际心跳返回 `ok` 或 `degraded`；已有心跳过期返回 503。
+
 数据库不可用，或调度器心跳超时时，返回 503，`status` 为 `"degraded"`。
 ### `GET /api/system/status`
 ```ts
@@ -264,11 +266,13 @@
 ### `POST /api/backup/restore` — 限流同登录
 请求体 `{ "backup": {...}, "password": "..." }` → `{ "restored": true }`（保留当前登录会话，无需重新登录）。
 规则：
-- 恢复期间暂停调度器，所有写入在一个事务里完成，失败整体回滚。
+- Node 等待当前进程的调度轮次结束后恢复。Cloudflare 恢复与 Cron 在 D1 上互斥：若已有轮次在发送，会等待约 5 秒；仍未结束，或有新轮次抢先开始，返回 **409**。此时未写入恢复数据，可稍后重试。Cron 异常终止且未释放锁时，租约可保留至领取后约 16 分钟。
+- 恢复数据在一个事务里写入；失败整体回滚。
+- 从 Node 迁到 CF 前，将内网渠道换成公网地址。CF 不运行自定义代理，依赖代理的公网渠道恢复后仅会直连；确认接收端可达后再启用。
 - 恢复后所有提醒都是**暂停**状态；`pending` / `retrying` 的投递改为 `failed`，并注明「恢复时状态未知」。
 - 去重凭据（receipts）和目标库已有的凭据合并。
 - 渠道类型没有注册的，保留原配置，但强制停用。
-- 会话版本号更换，所有旧登录失效，同时清除当前请求的 Cookie；目标环境已设置的管理密码哈希、系统密钥与自动备份配置会被保留，不会被备份覆盖（导出时也不包含这些认证与调度信息）。
+- 保留目标环境的会话版本、管理密码哈希、系统密钥与自动备份配置；这些内部状态不从备份导入，也不随业务备份导出。
 - 备份明文超过 32 MB 返回 413。
 
 ### `GET /api/backup/auto`

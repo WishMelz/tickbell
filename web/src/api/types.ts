@@ -282,10 +282,10 @@ export interface DeliveryPage {
 
 // ---------- System ----------
 export interface HealthStatus {
-  status: 'ok' | 'degraded';
+  status: 'ok' | 'starting' | 'degraded';
   runtime?: RuntimeKind;
   db: string;
-  scheduler: { enabled: boolean; lastTickAt: string | null; healthy: boolean };
+  scheduler: { enabled: boolean; lastTickAt: string | null; healthy: boolean | null };
 }
 
 export interface SystemStatus {

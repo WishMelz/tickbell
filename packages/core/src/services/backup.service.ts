@@ -22,12 +22,8 @@ import type {
 import type { SettingsRepository } from '../repositories/settings.repository';
 import {
   INTERNAL_SETTING_KEYS,
-  SETTING_AUTH_PASSWORD_HASH,
-  SETTING_AUTH_SESSION_SECRET,
   SETTING_AUTO_BACKUP_CONFIG,
   SETTING_AUTO_BACKUP_STATE,
-  SETTING_CRON_HEARTBEAT,
-  SETTING_LAST_CLEANUP_AT,
   SETTING_SESSION_GENERATION,
   type SettingsService,
 } from './settings.service';
@@ -238,6 +234,7 @@ export class BackupService {
     private readonly logger: CoreLogger,
     private readonly autoBackupStorage?: AutoBackupStorage,
     private readonly schedulerHooks?: SchedulerPauseHooks,
+    private readonly commitRestore: (statements: readonly SqlStatement[]) => Promise<unknown> = (stmts) => db.batch(stmts),
   ) {}
 
   private assertAutoBackupSupported(): AutoBackupStorage {
@@ -457,36 +454,23 @@ export class BackupService {
     await this.schedulerHooks?.pause();
     try {
       const now = Date.now();
-      const preserved = await this.settingsRepo.getMany([
-        SETTING_AUTH_PASSWORD_HASH,
-        SETTING_AUTH_SESSION_SECRET,
-        SETTING_SESSION_GENERATION,
-        SETTING_AUTO_BACKUP_CONFIG,
-        SETTING_AUTO_BACKUP_STATE,
-        SETTING_CRON_HEARTBEAT,
-        SETTING_LAST_CLEANUP_AT,
-      ]);
-
+      const internalKeys = [...INTERNAL_SETTING_KEYS];
       const stmts: SqlStatement[] = [
         { sql: 'DELETE FROM deliveries' },
         { sql: 'DELETE FROM reminder_channels' },
         { sql: 'DELETE FROM reminders' },
         { sql: 'DELETE FROM channels' },
         { sql: 'DELETE FROM proxies' },
-        { sql: 'DELETE FROM settings' },
+        // Do not read/reinsert auth or scheduler state from a stale pre-restore snapshot.
+        { sql: `DELETE FROM settings WHERE key NOT IN (${internalKeys.map(() => '?').join(',')})`, params: internalKeys },
+        this.settingsRepo.insertIgnoreStatement(SETTING_SESSION_GENERATION, '', now),
       ];
 
-      // Settings (user settings + preserved internal auth/session/backup state)
+      // Import business settings only; internal settings remain untouched.
       const settingRows: Array<[string, string, number]> = [];
       for (const s of backup.settings) {
         if (INTERNAL_SETTING_KEYS.has(s.key)) continue;
         settingRows.push([s.key, s.value, s.updated_at]);
-      }
-      for (const [key, val] of preserved.entries()) {
-        if (val || key === SETTING_SESSION_GENERATION) settingRows.push([key, val, now]);
-      }
-      if (!preserved.has(SETTING_SESSION_GENERATION)) {
-        settingRows.push([SETTING_SESSION_GENERATION, '', now]);
       }
 
       stmts.push(
@@ -656,7 +640,7 @@ export class BackupService {
         ),
       );
 
-      await this.db.batch(stmts);
+      await this.commitRestore(stmts);
     } finally {
       this.restoring = false;
       this.schedulerHooks?.resume();
@@ -732,13 +716,16 @@ export class BackupService {
         unit: cfg.intervalUnit,
         timezone: tz,
         startsAt: todayAnchor,
+        wallTime: cfg.time,
       });
     }
+    if (todayAnchor >= now) return todayAnchor;
     return calculateNextFutureRun(todayAnchor, now, {
       every: cfg.intervalEvery,
       unit: cfg.intervalUnit,
       timezone: tz,
       startsAt: todayAnchor,
+      wallTime: cfg.time,
     });
   }
 

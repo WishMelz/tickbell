@@ -8,99 +8,40 @@ export interface RepeatRule {
   unit: RepeatUnit;
   timezone: string;
   startsAt: number;
+  /** Backup schedules store the original wall time separately, even on a DST gap day. */
+  wallTime?: string;
 }
 
 export function calculateNextRun(previousScheduledAt: number, rule: RepeatRule): number {
-  const previous = Temporal.Instant.fromEpochMilliseconds(previousScheduledAt).toZonedDateTimeISO(rule.timezone);
-
-  if (rule.unit === 'minute') {
-    return previous.add({ minutes: rule.every }).toInstant().epochMilliseconds;
-  }
-
-  if (rule.unit === 'hour') {
-    return previous.add({ hours: rule.every }).toInstant().epochMilliseconds;
-  }
-
-  if (rule.unit === 'day') {
-    return previous.add({ days: rule.every }).toInstant().epochMilliseconds;
-  }
-
-  const anchorDay = Temporal.Instant.fromEpochMilliseconds(rule.startsAt).toZonedDateTimeISO(rule.timezone).day;
-  const targetMonth = previous
-    .toPlainDate()
-    .with({ day: 1 })
-    .add(rule.unit === 'month' ? { months: rule.every } : { years: rule.every });
-  const targetDate = targetMonth.with({ day: Math.min(anchorDay, targetMonth.daysInMonth) });
-  const targetDateTime = targetDate.toPlainDateTime(previous.toPlainTime());
-
-  return targetDateTime
-    .toZonedDateTime(rule.timezone, {
-      disambiguation: 'compatible',
-    })
-    .toInstant().epochMilliseconds;
+  return calculateNextFutureRun(previousScheduledAt, previousScheduledAt, rule);
 }
 
-/** Next occurrence strictly after `now` (missed periods are skipped, no drift). */
+/** The next occurrence is strictly after both the previous occurrence and now. */
 export function calculateNextFutureRun(previousScheduledAt: number, now: number, rule: RepeatRule): number {
-  const previous = Temporal.Instant.fromEpochMilliseconds(previousScheduledAt).toZonedDateTimeISO(rule.timezone);
-  const current = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(rule.timezone);
-  const firstNextRun = calculateNextRun(previousScheduledAt, rule);
-  if (firstNextRun > now) return firstNextRun;
-
   if (rule.unit === 'minute' || rule.unit === 'hour') {
-    const stepMs = rule.unit === 'minute' ? 60 * 1000 : 60 * 60 * 1000;
-    const interval = rule.every * stepMs;
-    const addDuration = (count: number) =>
-      rule.unit === 'minute'
-        ? previous.add({ minutes: count * rule.every }).toInstant().epochMilliseconds
-        : previous.add({ hours: count * rule.every }).toInstant().epochMilliseconds;
-    const elapsed = now - firstNextRun;
-    let periods = Math.max(1, Math.floor(elapsed / interval) + 1);
-    let nextRunAt = addDuration(periods);
-    while (nextRunAt <= now) {
-      periods += 1;
-      nextRunAt = addDuration(periods);
-    }
-    while (periods > 1) {
-      const previousRunAt = addDuration(periods - 1);
-      if (previousRunAt <= now) break;
-      periods -= 1;
-      nextRunAt = previousRunAt;
-    }
-    return nextRunAt;
+    const step = rule.every * (rule.unit === 'minute' ? 60_000 : 3_600_000);
+    return previousScheduledAt + Math.max(1, Math.floor((now - previousScheduledAt) / step) + 1) * step;
   }
-
-  if (rule.unit === 'day') {
-    const calendarDays = previous.toPlainDate().until(current.toPlainDate(), { largestUnit: 'days' }).days;
-    const periods = Math.max(1, Math.floor(calendarDays / rule.every));
-    let nextRunAt = previous.add({ days: periods * rule.every }).toInstant().epochMilliseconds;
-    if (nextRunAt <= now) {
-      nextRunAt = previous.add({ days: (periods + 1) * rule.every }).toInstant().epochMilliseconds;
+  const zoned = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(rule.timezone);
+  const previous = zoned(previousScheduledAt).toPlainDate();
+  const today = zoned(now).toPlainDate();
+  const anchor = zoned(rule.startsAt);
+  const time = rule.wallTime ? Temporal.PlainTime.from(rule.wallTime) : anchor.toPlainTime();
+  const months = rule.every * (rule.unit === 'year' ? 12 : 1);
+  const periods = rule.unit === 'day'
+    ? Math.floor(previous.until(today, { largestUnit: 'days' }).days / rule.every)
+    : Math.floor(((today.year - previous.year) * 12 + today.month - previous.month) / months);
+  const occurrence = (n: number) => {
+    let date: Temporal.PlainDate;
+    if (rule.unit === 'day') {
+      date = previous.add({ days: n * rule.every });
+    } else {
+      const month = previous.with({ day: 1 }).add({ months: n * months });
+      date = month.with({ day: Math.min(anchor.day, month.daysInMonth) });
     }
-    return nextRunAt;
-  }
-
-  const calendarMonths = (current.year - previous.year) * 12 + current.month - previous.month;
-  const intervalMonths = rule.every * (rule.unit === 'year' ? 12 : 1);
-  const periods = Math.max(1, Math.floor(calendarMonths / intervalMonths));
-  const targetMonth = previous.toPlainDate().with({ day: 1 }).add({
-    months: periods * intervalMonths,
-  });
-  const anchorDay = Temporal.Instant.fromEpochMilliseconds(rule.startsAt).toZonedDateTimeISO(rule.timezone).day;
-  const targetDate = targetMonth.with({ day: Math.min(anchorDay, targetMonth.daysInMonth) });
-  let nextRunAt = targetDate
-    .toPlainDateTime(previous.toPlainTime())
-    .toZonedDateTime(rule.timezone, { disambiguation: 'compatible' })
-    .toInstant().epochMilliseconds;
-  if (nextRunAt <= now) {
-    const nextTargetMonth = targetMonth.add({ months: intervalMonths });
-    const nextTargetDate = nextTargetMonth.with({
-      day: Math.min(anchorDay, nextTargetMonth.daysInMonth),
-    });
-    nextRunAt = nextTargetDate
-      .toPlainDateTime(previous.toPlainTime())
-      .toZonedDateTime(rule.timezone, { disambiguation: 'compatible' })
-      .toInstant().epochMilliseconds;
-  }
-  return nextRunAt;
+    return date.toPlainDateTime(time).toZonedDateTime(rule.timezone, { disambiguation: 'compatible' }).epochMilliseconds;
+  };
+  const n = Math.max(1, periods);
+  const candidate = occurrence(n);
+  return candidate > now ? candidate : occurrence(n + 1);
 }

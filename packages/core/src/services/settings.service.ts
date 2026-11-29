@@ -12,6 +12,7 @@ export const SETTING_AUTH_SESSION_SECRET = 'auth_session_secret';
 export const SETTING_AUTO_BACKUP_CONFIG = 'auto_backup_config';
 export const SETTING_AUTO_BACKUP_STATE = 'auto_backup_state';
 export const SETTING_CRON_HEARTBEAT = 'cron_heartbeat';
+export const SETTING_CF_CRON_LEASE = 'cf_cron_lease';
 export const SETTING_LAST_CLEANUP_AT = 'last_cleanup_at';
 
 /** Internal auth/session/scheduler/backup-schedule keys excluded from business backup exports and preserved across restores. */
@@ -23,6 +24,7 @@ export const INTERNAL_SETTING_KEYS: ReadonlySet<string> = new Set([
   SETTING_AUTO_BACKUP_STATE,
   SETTING_CRON_HEARTBEAT,
   SETTING_LAST_CLEANUP_AT,
+  SETTING_CF_CRON_LEASE,
 ]);
 
 export interface CronHeartbeat {

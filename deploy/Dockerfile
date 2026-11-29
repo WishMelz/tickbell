@@ -3,7 +3,13 @@
 #   docker build -f deploy/Dockerfile -t tickbell:latest .
 # 国内或离线环境可通过 --build-arg NODE_IMAGE=... 指定镜像源或本地已缓存的基础镜像
 
-ARG NODE_IMAGE=node:24-slim
+ARG TICKBELL_NODE_VERSION=24.22.3
+ARG NODE_IMAGE=node:${TICKBELL_NODE_VERSION}-slim
+
+# 校验目标平台的镜像，确保编译原生依赖和最终运行使用同一个 Node 补丁版。
+FROM ${NODE_IMAGE} AS node-base
+ARG TICKBELL_NODE_VERSION
+RUN node -e "const actual=process.versions.node, expected=process.env.TICKBELL_NODE_VERSION; if(actual!==expected) throw Error('Expected Node '+expected+', got '+actual)"
 
 # ---------- 1. 构建前端（与 CPU 架构无关，宿主机原生构建加速多架构打包） ----------
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-build
@@ -19,7 +25,7 @@ COPY web/ ./web/
 RUN pnpm --filter tickbell-web build
 
 # ---------- 2. 构建 Node 运行时（esbuild 打包 core + node 入口，编译 better-sqlite3） ----------
-FROM ${NODE_IMAGE} AS node-build
+FROM node-base AS node-build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
@@ -39,7 +45,7 @@ RUN pnpm --filter tickbell-node build \
     && node -e "require('/app/node_modules/better-sqlite3')"
 
 # ---------- 3. 生产运行时（零必填密钥，首次启动在网页设置密码和密钥） ----------
-FROM ${NODE_IMAGE} AS runtime
+FROM node-base AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production \
@@ -51,7 +57,6 @@ ENV NODE_ENV=production \
     STATIC_DIR=/app/public \
     MIGRATIONS_DIR=/app/migrations/sqlite \
     COOKIE_SECURE=auto \
-    TRUST_PROXY=true \
     ALLOW_PRIVATE_URLS=true
 
 COPY --from=node-build /app/package.json ./

@@ -1,4 +1,6 @@
 import * as path from 'node:path';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { CookieSecureMode } from '@tickbell/core';
 import { z } from 'zod';
 
@@ -58,7 +60,7 @@ const envSchema = z.object({
   SESSION_SECRET: stringVar(''),
   DB_PATH: stringVar('./data/tickbell.db'),
   BACKUP_DIR: stringVar(''),
-  STATIC_DIR: stringVar('./public'),
+  STATIC_DIR: stringVar(''),
   MIGRATIONS_DIR: stringVar(''),
   COOKIE_SECURE: cookieSecureVar,
   TRUST_PROXY: z.preprocess(
@@ -142,6 +144,11 @@ export function loadNodeConfig(source: Record<string, unknown> = process.env, cw
       ? path.resolve(cwd, 'data/backups')
       : path.join(path.dirname(dbPath), 'backups');
 
+  const localPublic = path.resolve(cwd, 'public');
+  const staticDir = env.STATIC_DIR ? path.resolve(cwd, env.STATIC_DIR)
+    : existsSync(path.join(localPublic, 'index.html')) ? localPublic
+    : fileURLToPath(new URL('../../../web/dist/', import.meta.url));
+
   return {
     nodeEnv: env.NODE_ENV,
     port: env.PORT,
@@ -150,10 +157,10 @@ export function loadNodeConfig(source: Record<string, unknown> = process.env, cw
     sessionSecret: env.SESSION_SECRET,
     dbPath,
     backupDir,
-    staticDir: path.resolve(cwd, env.STATIC_DIR),
+    staticDir,
     migrationsDir: env.MIGRATIONS_DIR ? path.resolve(cwd, env.MIGRATIONS_DIR) : '',
     cookieSecure: env.COOKIE_SECURE,
-    trustProxy: env.TRUST_PROXY ?? env.NODE_ENV === 'production',
+    trustProxy: env.TRUST_PROXY ?? false,
     schedulerEnabled: env.SCHEDULER_ENABLED,
     schedulerIntervalMs: env.SCHEDULER_INTERVAL_MS,
     missedGraceMinutes: env.MISSED_GRACE_MINUTES,

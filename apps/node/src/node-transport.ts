@@ -21,15 +21,9 @@ import { createProxyDispatcher } from './proxy-dispatcher';
 
 const RETRYABLE_ERR_CODES = new Set([
   'ECONNREFUSED',
-  'ECONNRESET',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENETDOWN',
   'EAI_AGAIN',
   'ENOTFOUND',
-  'EPIPE',
   'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_SOCKET',
 ]);
 
 function extractErrorCode(error: unknown): string | undefined {
@@ -49,13 +43,6 @@ function extractErrorMessage(error: unknown): string {
     }
   }
   return error.message;
-}
-
-function isTlsError(code: string | undefined, message: string): boolean {
-  if (code && (code.startsWith('ERR_TLS_') || code.startsWith('CERT_') || code.includes('TLS') || code.includes('SSL'))) {
-    return true;
-  }
-  return /certificate|tls|ssl|handshake/i.test(message);
 }
 
 async function resolveAndValidateHost(
@@ -161,10 +148,10 @@ export async function nodeHttpRequest(options: HttpRequestOptions): Promise<Http
     if (error instanceof SsrfBlockedError || error instanceof ValidationError) {
       throw new SsrfBlockedError(message);
     }
-    if (code && RETRYABLE_ERR_CODES.has(code)) {
-      throw new RetryableNetworkError(message);
+    if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'UND_ERR_SOCKET') {
+      throw new UnknownNetworkError('通知连接中断，发送状态未知，已停止自动重试');
     }
-    if (isTlsError(code, message)) {
+    if (code && RETRYABLE_ERR_CODES.has(code)) {
       throw new RetryableNetworkError(message);
     }
     if (

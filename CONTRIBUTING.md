@@ -4,7 +4,7 @@
 
 ## 1. 开发环境准备
 
-- **Node.js**：22+（推荐 22 LTS / 24 LTS）
+- **Node.js**：推荐 24.22.3 或同系列更新补丁；其他推荐版本见 `apps/node/package.json` 的 `tickbell.recommendedNode`。本地启动只给出版本警告
 - **包管理器**：`pnpm` 10+（根仓库为 pnpm Workspace）
 
 安装全部工作区依赖：

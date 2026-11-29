@@ -1,8 +1,14 @@
+import satisfies from 'semver/functions/satisfies.js';
+import manifest from '../package.json' with { type: 'json' };
 import { serve } from '@hono/node-server';
 import { loadNodeConfig } from './config';
 import { createNodeRuntime } from './create-node-app';
 
 async function bootstrap() {
+  const recommended = manifest.tickbell.recommendedNode;
+  if (!satisfies(process.versions.node, recommended)) {
+    console.warn(`[WARN] 当前 Node.js ${process.version} 不在推荐范围（${recommended}），服务继续启动。`);
+  }
   const config = loadNodeConfig();
   const runtime = createNodeRuntime({ config });
 
