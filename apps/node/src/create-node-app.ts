@@ -22,7 +22,7 @@ import { SqliteDbAdapter } from './sqlite-adapter';
 import { createStaticSpaHandler } from './static-files';
 import { createGitHubReleaseChecker } from './update-checker';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const AUTO_BACKUP_CHECK_MS = 30_000;
 
 export interface NodeRuntimeHandle {
@@ -154,7 +154,6 @@ export function createNodeRuntime(options: CreateNodeRuntimeOptions): NodeRuntim
     currentVersion: APP_VERSION,
     releaseApiUrl: config.updateCheckUrl,
     cacheTtlMs: config.updateCheckCacheMinutes * 60 * 1000,
-    mockVersion: config.updateCheckMockVersion,
     logger,
   });
 

@@ -101,7 +101,6 @@ const envSchema = z.object({
   ),
   UPDATE_CHECK_URL: stringVar('https://api.github.com/repos/WishMelz/tickbell/releases/latest'),
   UPDATE_CHECK_CACHE_MINUTES: intVar(360, 1, 10_080),
-  UPDATE_CHECK_MOCK_VERSION: stringVar(''),
 });
 
 export interface NodeAppConfig {
@@ -127,7 +126,6 @@ export interface NodeAppConfig {
   updateCheckEnabled: boolean;
   updateCheckUrl: string;
   updateCheckCacheMinutes: number;
-  updateCheckMockVersion: string;
 }
 
 export function loadNodeConfig(source: Record<string, unknown> = process.env, cwd = process.cwd()): NodeAppConfig {
@@ -167,7 +165,5 @@ export function loadNodeConfig(source: Record<string, unknown> = process.env, cw
     updateCheckEnabled: env.UPDATE_CHECK_ENABLED ?? env.NODE_ENV !== 'test',
     updateCheckUrl: env.UPDATE_CHECK_URL.trim() || 'https://api.github.com/repos/WishMelz/tickbell/releases/latest',
     updateCheckCacheMinutes: env.UPDATE_CHECK_CACHE_MINUTES,
-    // Mock version is strictly restricted to development mode so production can never show fake releases
-    updateCheckMockVersion: env.NODE_ENV === 'development' ? env.UPDATE_CHECK_MOCK_VERSION.trim() : '',
   };
 }

@@ -1,6 +1,6 @@
 {
   "name": "tickbell",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
   "description": "TickBell 2.0 — Multi-channel reminder system supporting Cloudflare Workers + D1 one-click deploy and self-hosted Docker + SQLite",
