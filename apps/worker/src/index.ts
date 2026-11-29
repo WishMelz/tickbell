@@ -11,7 +11,7 @@ import { D1DbAdapter } from './d1-adapter';
 import { ensureD1Schema } from './d1-schema';
 import type { WorkerEnv } from './env';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 
 function parseIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (!raw || !raw.trim()) return fallback;

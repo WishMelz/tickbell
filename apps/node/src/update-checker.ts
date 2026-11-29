@@ -58,8 +58,6 @@ export interface UpdateCheckerOptions {
   currentVersion: string;
   releaseApiUrl: string;
   cacheTtlMs: number;
-  /** Dev-only mock version (ignored in production) to preview the upgrade dialog locally. */
-  mockVersion?: string;
   logger?: CoreLogger;
   fetchImpl?: typeof fetch;
 }
@@ -80,28 +78,6 @@ export function createGitHubReleaseChecker(options: UpdateCheckerOptions): (forc
   let cached: { value: UpdateCheckResult; expiresAt: number } | null = null;
   let inflight: Promise<UpdateCheckResult> | null = null;
 
-  const buildMockResult = (mockVer: string): UpdateCheckResult => {
-    const latestVersion = normalizeVersion(mockVer);
-    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
-    const nowIso = new Date().toISOString();
-    return {
-      supported: true,
-      currentVersion,
-      latestVersion,
-      hasUpdate,
-      releaseUrl: `https://github.com/WishMelz/tickbell/releases/tag/v${latestVersion}`,
-      releaseNotes: [
-        `### TickBell v${latestVersion} 更新亮点`,
-        '- 新增：Docker 自部署版本支持自动检测 GitHub Release 新版本并弹窗提示',
-        '- 优化：主页提醒列表通知渠道改用品牌小图标，视觉识别更清晰',
-        '- 优化：支持软删除仅被历史日志引用的通知渠道，完整保留历史投递记录',
-        '- 优化：全量覆盖恢复简化为管理密码 + 二次确认弹窗，恢复后保持登录态',
-      ].join('\n'),
-      publishedAt: nowIso,
-      checkedAt: nowIso,
-    };
-  };
-
   return async (force: boolean): Promise<UpdateCheckResult> => {
     if (!options.enabled) {
       return {
@@ -114,10 +90,6 @@ export function createGitHubReleaseChecker(options: UpdateCheckerOptions): (forc
         publishedAt: null,
         checkedAt: null,
       };
-    }
-
-    if (options.mockVersion && options.mockVersion.trim()) {
-      return buildMockResult(options.mockVersion);
     }
 
     const now = Date.now();

@@ -75,7 +75,7 @@ async function logout(): Promise<void> {
           aria-label="查看新版本更新"
           @click="update.openDialog()"
         >
-          <span class="update-dot" />
+          <span v-if="isMobile" class="update-dot" />
           <q-tooltip>发现新版本 v{{ update.info?.latestVersion }}，点击查看更新说明</q-tooltip>
         </q-btn>
         <ThemeToggle />

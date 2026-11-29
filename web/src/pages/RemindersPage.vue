@@ -90,11 +90,11 @@ const selectedRows = computed<ReminderView[]>({
 
 const columns: QTableColumn<ReminderView>[] = [
   { name: 'title', label: '提醒', field: 'title', align: 'left' },
-  { name: 'nextRun', label: '下次触发', field: 'nextRunAt', align: 'left', sortable: false },
-  { name: 'repeat', label: '重复规则', field: 'isRepeating', align: 'left' },
-  { name: 'channels', label: '通知渠道', field: 'channelIds', align: 'left' },
-  { name: 'status', label: '状态', field: 'enabled', align: 'left' },
-  { name: 'actions', label: '操作', field: 'id', align: 'right' },
+  { name: 'nextRun', label: '下次触发', field: 'nextRunAt', align: 'left', sortable: false, headerStyle: 'width: 156px' },
+  { name: 'repeat', label: '重复规则', field: 'isRepeating', align: 'left', headerStyle: 'width: 82px' },
+  { name: 'channels', label: '通知渠道', field: 'channelIds', align: 'left', headerStyle: 'width: 174px' },
+  { name: 'status', label: '状态', field: 'enabled', align: 'left', headerStyle: 'width: 88px' },
+  { name: 'actions', label: '操作', field: 'id', align: 'right', headerStyle: 'width: 140px' },
 ];
 
 const pagination = ref({ page: 1, rowsPerPage: 20, rowsNumber: 0 });
@@ -867,19 +867,29 @@ function tooltipContent(text: string): string {
   gap: 8px;
 }
 .app-table {
+  :deep(table) {
+    table-layout: fixed;
+    width: 100%;
+    min-width: 880px;
+  }
+  :deep(thead th:first-child),
+  :deep(tbody td:first-child) {
+    width: 46px;
+    padding-left: 12px;
+    padding-right: 4px;
+  }
   :deep(thead th) {
-    padding: 11px 12px;
+    padding: 11px 10px;
     font-weight: 600;
     color: var(--app-text-2);
   }
   :deep(tbody td) {
-    padding: 13px 12px;
+    padding: 13px 10px;
     vertical-align: middle;
   }
 }
 .title-cell {
-  min-width: 260px;
-  max-width: 380px;
+  min-width: 0;
   white-space: normal;
 }
 .row-title {
@@ -905,7 +915,6 @@ function tooltipContent(text: string): string {
 }
 .next-run-cell {
   white-space: nowrap;
-  width: 170px;
 }
 .next-run-main {
   font-size: 13.5px;
@@ -916,28 +925,29 @@ function tooltipContent(text: string): string {
   font-size: 12px;
   line-height: 1.4;
   margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .repeat-cell {
   white-space: nowrap;
-  width: 88px;
 }
 .channels-cell {
-  width: 204px;
-  max-width: 214px;
+  white-space: nowrap;
 }
 .channel-cell-row {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 .channel-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 156px;
+  max-width: 130px;
   min-width: 0;
-  padding: 2px 8px 2px 6px;
+  padding: 2px 7px 2px 6px;
   font-size: 12px;
 }
 .channel-pill--warn {
@@ -957,7 +967,6 @@ function tooltipContent(text: string): string {
 }
 .status-cell {
   white-space: nowrap;
-  width: 92px;
 }
 .tag-row {
   display: flex;
