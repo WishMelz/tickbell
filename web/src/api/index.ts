@@ -28,6 +28,7 @@ import type {
   ReminderView,
   Settings,
   SystemStatus,
+  UpdateCheckResult,
 } from './types';
 
 export * from './types';
@@ -117,6 +118,8 @@ export const api = {
   // System
   health: () => request<HealthStatus>('/health'),
   systemStatus: () => request<SystemStatus>('/system/status'),
+  checkUpdate: (force = false) =>
+    request<UpdateCheckResult>(force ? '/system/update-check?force=1' : '/system/update-check'),
 
   // Backup（明文 JSON；加解密在浏览器端完成，见 utils/fullBackup.ts）
   exportBackup: (password: string) => request<unknown>('/backup/export', { method: 'POST', body: { password } }),

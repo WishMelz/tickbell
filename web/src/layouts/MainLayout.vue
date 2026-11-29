@@ -4,17 +4,20 @@ import { useRoute, useRouter } from 'vue-router';
 import { icons } from '@/icons';
 import { GITHUB_REPO_LABEL, GITHUB_REPO_URL } from '@/constants/project';
 import ThemeToggle from '@/components/ThemeToggle.vue';
+import UpdateNoticeDialog from '@/components/UpdateNoticeDialog.vue';
 import { useResponsive, notifyError } from '@/composables/useResponsive';
 import { confirmDialog } from '@/composables/dialogs';
 import { tabbarHidden } from '@/composables/layoutState';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
+import { useUpdateStore } from '@/stores/update';
 
 const { isMobile } = useResponsive();
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const settings = useSettingsStore();
+const update = useUpdateStore();
 
 const MINI_KEY = 'tickbell-drawer-mini';
 const drawerOpen = ref(true);
@@ -30,8 +33,9 @@ const nav = [
 
 const title = computed(() => route.meta.title ?? 'TickBell');
 
-// 进入主框架后预加载全局时区（提醒编辑器、设置页都要用）
+// 进入主框架后预加载全局时区与版本更新检查（Docker/Node 模式）
 settings.load().catch(() => undefined);
+update.check().catch(() => undefined);
 
 async function logout(): Promise<void> {
   const ok = await confirmDialog({ title: '退出登录', message: '确定退出当前账号吗？', okLabel: '退出' });
@@ -41,6 +45,7 @@ async function logout(): Promise<void> {
   } catch (error) {
     notifyError(error, '退出失败');
   }
+  update.reset();
   await router.replace({ name: 'login' });
 }
 </script>
@@ -58,6 +63,21 @@ async function logout(): Promise<void> {
           <q-separator vertical inset class="q-mx-md" />
         </template>
         <q-toolbar-title class="app-title">{{ title }}</q-toolbar-title>
+        <q-btn
+          v-if="update.hasVisibleUpdate"
+          flat
+          no-caps
+          dense
+          class="update-header-btn"
+          :class="{ 'q-mr-xs': !isMobile }"
+          :icon="icons.upgrade"
+          :label="isMobile ? undefined : `新版本 v${update.info?.latestVersion}`"
+          aria-label="查看新版本更新"
+          @click="update.openDialog()"
+        >
+          <span class="update-dot" />
+          <q-tooltip>发现新版本 v{{ update.info?.latestVersion }}，点击查看更新说明</q-tooltip>
+        </q-btn>
         <ThemeToggle />
         <q-btn v-if="!isMobile" flat no-caps class="q-ml-xs" :icon="icons.logout" label="退出" @click="logout" />
       </q-toolbar>
@@ -128,6 +148,8 @@ async function logout(): Promise<void> {
     <q-page-container>
       <router-view />
     </q-page-container>
+
+    <UpdateNoticeDialog />
   </q-layout>
 </template>
 
@@ -147,6 +169,28 @@ async function logout(): Promise<void> {
 .app-title {
   font-size: 17px;
   font-weight: 600;
+}
+.update-header-btn {
+  position: relative;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--q-primary);
+  background: color-mix(in srgb, var(--q-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--q-primary) 26%, transparent);
+  &:hover {
+    background: color-mix(in srgb, var(--q-primary) 18%, transparent);
+  }
+}
+.update-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--q-primary);
 }
 .brand {
   display: flex;

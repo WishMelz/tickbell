@@ -308,6 +308,18 @@ export interface SystemStatus {
   backup: { lastBackupAt: string | null; lastBackupFile: string | null; keepDays: number };
 }
 
+export interface UpdateCheckResult {
+  supported: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error?: string | null;
+}
+
 // ---------- Backup ----------
 export interface BackupPreview {
   reminders: number;

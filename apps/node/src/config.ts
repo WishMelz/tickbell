@@ -84,6 +84,24 @@ const envSchema = z.object({
   BACKUP_CRON: stringVar('0 3 * * *'),
   ALLOW_PRIVATE_URLS: booleanVar(true),
   ALLOWED_PRIVATE_HOSTS: stringVar(''),
+  UPDATE_CHECK_ENABLED: z.preprocess(
+    blankToUndefined,
+    z
+      .union([z.boolean(), z.string()])
+      .optional()
+      .transform((value, ctx) => {
+        if (value === undefined) return undefined;
+        if (typeof value === 'boolean') return value;
+        const normalized = value.trim().toLowerCase();
+        if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+        if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+        ctx.addIssue({ code: 'custom', message: `invalid boolean "${value}"` });
+        return z.NEVER;
+      }),
+  ),
+  UPDATE_CHECK_URL: stringVar('https://api.github.com/repos/WishMelz/tickbell/releases/latest'),
+  UPDATE_CHECK_CACHE_MINUTES: intVar(360, 1, 10_080),
+  UPDATE_CHECK_MOCK_VERSION: stringVar(''),
 });
 
 export interface NodeAppConfig {
@@ -106,6 +124,10 @@ export interface NodeAppConfig {
   backupCron: string;
   allowPrivateUrls: boolean;
   allowedPrivateHosts: string[];
+  updateCheckEnabled: boolean;
+  updateCheckUrl: string;
+  updateCheckCacheMinutes: number;
+  updateCheckMockVersion: string;
 }
 
 export function loadNodeConfig(source: Record<string, unknown> = process.env, cwd = process.cwd()): NodeAppConfig {
@@ -142,5 +164,10 @@ export function loadNodeConfig(source: Record<string, unknown> = process.env, cw
     backupCron: env.BACKUP_CRON.trim(),
     allowPrivateUrls: env.ALLOW_PRIVATE_URLS,
     allowedPrivateHosts: env.ALLOWED_PRIVATE_HOSTS.split(',').map((s) => s.trim()).filter(Boolean),
+    updateCheckEnabled: env.UPDATE_CHECK_ENABLED ?? env.NODE_ENV !== 'test',
+    updateCheckUrl: env.UPDATE_CHECK_URL.trim() || 'https://api.github.com/repos/WishMelz/tickbell/releases/latest',
+    updateCheckCacheMinutes: env.UPDATE_CHECK_CACHE_MINUTES,
+    // Mock version is strictly restricted to development mode so production can never show fake releases
+    updateCheckMockVersion: env.NODE_ENV === 'development' ? env.UPDATE_CHECK_MOCK_VERSION.trim() : '',
   };
 }

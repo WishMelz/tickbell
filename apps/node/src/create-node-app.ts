@@ -20,6 +20,7 @@ import { MemoryRateLimiter } from './memory-ratelimit';
 import { createNodeHttpTransport } from './node-transport';
 import { SqliteDbAdapter } from './sqlite-adapter';
 import { createStaticSpaHandler } from './static-files';
+import { createGitHubReleaseChecker } from './update-checker';
 
 const APP_VERSION = '2.0.0';
 const AUTO_BACKUP_CHECK_MS = 30_000;
@@ -148,6 +149,14 @@ export function createNodeRuntime(options: CreateNodeRuntimeOptions): NodeRuntim
   });
 
   const staticSpaHandler = createStaticSpaHandler(config.staticDir);
+  const checkUpdate = createGitHubReleaseChecker({
+    enabled: config.updateCheckEnabled,
+    currentVersion: APP_VERSION,
+    releaseApiUrl: config.updateCheckUrl,
+    cacheTtlMs: config.updateCheckCacheMinutes * 60 * 1000,
+    mockVersion: config.updateCheckMockVersion,
+    logger,
+  });
 
   const bundle = createCoreApp({
     config: coreConfig,
@@ -159,6 +168,7 @@ export function createNodeRuntime(options: CreateNodeRuntimeOptions): NodeRuntim
     extraProviders: options.extraProviders,
     logger,
     trustForwardedProto: config.trustProxy,
+    checkUpdate,
     getClientIp: (c) => {
       if (config.trustProxy) {
         const xff = c.req.header('X-Forwarded-For');

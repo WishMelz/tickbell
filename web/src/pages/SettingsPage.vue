@@ -11,6 +11,7 @@ import { icons } from '@/icons';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { type ThemeMode, useThemeStore } from '@/stores/theme';
+import { useUpdateStore } from '@/stores/update';
 import { chipClass } from '@/utils/status';
 import { formatDuration, formatInstant } from '@/utils/time';
 
@@ -19,6 +20,7 @@ const { isMobile } = useResponsive();
 const auth = useAuthStore();
 const settings = useSettingsStore();
 const theme = useThemeStore();
+const update = useUpdateStore();
 
 const selectedTimezone = ref<string | null>(settings.globalTimezone);
 const savingTz = ref(false);
@@ -108,6 +110,25 @@ async function handleChangePassword(): Promise<void> {
     notifyError(error, '修改密码失败');
   } finally {
     changingPassword.value = false;
+  }
+}
+
+async function handleCheckUpdate(): Promise<void> {
+  const res = await update.check(true);
+  if (!res) {
+    notifyError('检查更新失败，请稍后重试');
+    return;
+  }
+  if (!res.supported) {
+    notifySuccess('当前运行环境未启用版本检查');
+    return;
+  }
+  if (res.error) {
+    notifyError(res.error);
+    return;
+  }
+  if (!res.hasUpdate) {
+    notifySuccess(`当前已是最新版本（v${res.currentVersion}）`);
   }
 }
 
@@ -214,7 +235,31 @@ async function handleLogout(): Promise<void> {
         <div v-if="sysStatus" class="status-grid q-mt-md">
           <div class="stat">
             <span class="text-muted">版本 / 运行环境</span>
-            <strong>v{{ sysStatus.version }} · {{ sysStatus.runtimeLabel || sysStatus.nodeVersion }}</strong>
+            <div class="version-stat-row">
+              <strong>v{{ sysStatus.version }} · {{ sysStatus.runtimeLabel || sysStatus.nodeVersion }}</strong>
+              <q-btn
+                v-if="!isCloudflare && update.hasVisibleUpdate"
+                flat
+                dense
+                no-caps
+                size="sm"
+                color="primary"
+                :icon="icons.upgrade"
+                :label="`发现 v${update.info?.latestVersion}`"
+                @click="update.openDialog()"
+              />
+              <q-btn
+                v-else-if="!isCloudflare"
+                flat
+                dense
+                no-caps
+                size="sm"
+                color="primary"
+                label="检查更新"
+                :loading="update.checking"
+                @click="handleCheckUpdate"
+              />
+            </div>
           </div>
           <div v-if="sysStatus.uptimeSeconds !== null" class="stat">
             <span class="text-muted">已持续运行</span>
@@ -347,5 +392,11 @@ async function handleLogout(): Promise<void> {
   flex-direction: column;
   gap: 4px;
   font-size: 13px;
+}
+.version-stat-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

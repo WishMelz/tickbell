@@ -15,6 +15,7 @@ import {
   type HttpTransport,
   type RateLimiter,
   type RuntimeStatusMeta,
+  type UpdateCheckResult,
 } from '../ports/index';
 import { ChannelsRepository } from '../repositories/channels.repository';
 import { DeliveriesRepository } from '../repositories/deliveries.repository';
@@ -45,6 +46,8 @@ export interface CreateCoreAppDeps {
   trustForwardedProto?: boolean;
   /** Optional fallback handler for non-API routes (e.g. Cloudflare ASSETS or Node static files). */
   fallbackHandler?: (c: Context) => Promise<Response> | Response;
+  /** Optional release update checker (Node/Docker only; omitted on Cloudflare Workers). */
+  checkUpdate?: (force: boolean) => Promise<UpdateCheckResult>;
 }
 
 export interface CoreAppBundle {
@@ -264,6 +267,26 @@ export function createCoreApp(deps: CreateCoreAppDeps): CoreAppBundle {
         backup: meta.sqliteBackup,
       },
     });
+  });
+
+  app.get('/api/system/update-check', async (c) => {
+    if (!deps.checkUpdate) {
+      return c.json({
+        data: {
+          supported: false,
+          currentVersion: deps.config.version,
+          latestVersion: null,
+          hasUpdate: false,
+          releaseUrl: null,
+          releaseNotes: null,
+          publishedAt: null,
+          checkedAt: null,
+        } satisfies UpdateCheckResult,
+      });
+    }
+    const force = c.req.query('force') === '1' || c.req.query('force') === 'true';
+    const result = await deps.checkUpdate(force);
+    return c.json({ data: result });
   });
 
   // ---------- Auth ----------
